@@ -1,0 +1,124 @@
+set -e
+echo "===== EDK2 KeyScan.efi Auto Build (No Fork Version) ====="
+sudo apt update -y
+sudo apt install -y build-essential uuid-dev iasl git nasm python3-distutils
+
+if [ ! -d "edk2" ]; then
+  git clone https://github.com/tianocore/edk2.git
+fi
+cd edk2
+git submodule update --init --recursive
+make -C BaseTools
+source edksetup.sh
+
+APP_DIR="MdeModulePkg/Application/KeyScan"
+mkdir -p ${APP_DIR}
+
+cat > ${APP_DIR}/KeyScan.c <<'EOF'
+#include <Uefi.h>
+#include <Library/UefiLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Protocol/SimpleTextInputEx.h>
+
+#define SCAN_ESC 0x1B
+
+EFI_STATUS
+EFIAPI
+UefiMain (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+)
+{
+  EFI_STATUS Status;
+  EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *TextInEx;
+  EFI_KEY_DATA KeyData;
+  UINTN WaitIndex;
+
+  Print(L"=========================================\n");
+  Print(L" UEFI Keyboard ScanCode Test Tool\n");
+  Print(L" Press any key to show ScanCode\n");
+  Print(L" Press ESC to exit\n");
+  Print(L"=========================================\n\n");
+
+  Status = gBS->OpenProtocol (
+    gST->ConsoleInHandle,
+    &gEfiSimpleTextInputExProtocolGuid,
+    (VOID**)&TextInEx,
+    ImageHandle,
+    NULL,
+    EFI_OPEN_PROTOCOL_GET_PROTOCOL
+  );
+
+  if (EFI_ERROR(Status)) {
+    Print(L"Open Protocol FAIL: %r\n", Status);
+    return Status;
+  }
+
+  TextInEx->Reset(TextInEx, TRUE);
+
+  while (TRUE) {
+    gBS->WaitForEvent(1, &TextInEx->WaitForKeyEx, &WaitIndex);
+    Status = TextInEx->ReadKeyStrokeEx(TextInEx, &KeyData);
+
+    if (!EFI_ERROR(Status)) {
+      Print(L"ScanCode = 0x%04X | Unicode = 0x%04X\n",
+        KeyData.Key.ScanCode,
+        KeyData.Key.UnicodeChar
+      );
+
+      if (KeyData.Key.ScanCode == SCAN_ESC) {
+        Print(L"\nESC pressed. Exit.\n");
+        break;
+      }
+    }
+  }
+
+  gBS->CloseProtocol (
+    gST->ConsoleInHandle,
+    &gEfiSimpleTextInputExProtocolGuid,
+    ImageHandle,
+    NULL
+  );
+
+  return EFI_SUCCESS;
+}
+EOF
+
+cat > ${APP_DIR}/KeyScan.inf <<'EOF'
+[Defines]
+  INF_VERSION                    = 1.25
+  BASE_NAME                      = KeyScan
+  FILE_GUID                      = 12345678-1234-5678-1234-567812345678
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UefiMain
+
+[Sources]
+  KeyScan.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiSimpleTextInputExProtocolGuid
+EOF
+
+DSC_FILE="MdeModulePkg/MdeModulePkg.dsc"
+if ! grep -q "MdeModulePkg/Application/KeyScan/KeyScan.inf" ${DSC_FILE}; then
+  echo "MdeModulePkg/Application/KeyScan/KeyScan.inf" >> ${DSC_FILE}
+fi
+
+build -p MdeModulePkg/MdeModulePkg.dsc -a X64 -t GCC5
+
+echo ""
+echo "================= BUILD FINISHED ================="
+echo "EFI 路径："
+echo "$PWD/Build/MdeModule/DEBUG_GCC5/X64/KeyScan.efi"
+echo "在左侧文件树找到这个文件，右键 Download"
+echo "=================================================="
